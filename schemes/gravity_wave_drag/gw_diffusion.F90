@@ -5,6 +5,7 @@ module gw_diffusion
   private
 
   public :: gw_ediff
+  public :: gw_efdiffq
   public :: gw_diff_tend
 
 contains
@@ -113,6 +114,67 @@ contains
                                coef_q_diff=egwdffi(:, ktop:kbot + 1)*dpidz_sq(:, ktop:kbot + 1))
 
   end subroutine gw_ediff
+
+  ! Build LU decomposition from a pre-computed effective diffusivity at
+  ! midpoints (efdif_phys). Functionally analogous to gw_ediff, but the
+  ! per-wave egwdff_lev summation is replaced by the supplied field.
+  subroutine gw_efdiffq(ncol, pver, pverp, kbot, ktop, tend_level, &
+                        efdif_phys, rho, dt, gravit, p, decomp)
+    use ccpp_kinds, only: kind_phys
+    use gw_utils, only: midpoint_interp
+    use coords_1d, only: Coords1D
+    use vdiff_lu_solver, only: fin_vol_lu_decomp
+    use linear_1d_operators, only: TriDiagDecomp
+
+    ! Column and level dimensions.
+    integer, intent(in) :: ncol, pver, pverp
+    ! Bottom and top levels to operate on.
+    integer, intent(in) :: kbot, ktop
+    ! Per-column bottom index where tendencies are applied.
+    integer, intent(in) :: tend_level(ncol)
+
+    ! Effective eddy diffusivity at midpoints (input, from physics).
+    real(kind_phys), intent(in) :: efdif_phys(ncol, pver)
+
+    ! Density at interfaces.
+    real(kind_phys), intent(in) :: rho(ncol, pverp)
+    ! Time step.
+    real(kind_phys), intent(in) :: dt
+    ! Acceleration due to gravity.
+    real(kind_phys), intent(in) :: gravit
+    ! Pressure coordinates.
+    type(Coords1D), intent(in) :: p
+
+    ! LU decomposition.
+    type(TriDiagDecomp), intent(out) :: decomp
+
+    ! Effective diffusivity at interfaces.
+    real(kind_phys) :: efdifi(ncol, pverp)
+    ! (dp/dz)^2 == (gravit*rho)^2
+    real(kind_phys) :: dpidz_sq(ncol, pverp)
+    integer :: k
+
+    efdifi = 0._kind_phys
+
+    ! Interpolate effective diffusivity to interfaces.
+    ! Assume zero at top and bottom interfaces.
+    efdifi(:, ktop + 1:kbot) = midpoint_interp(efdif_phys(:, ktop:kbot))
+
+    ! Do not calculate diffusivities below level where tendencies are
+    ! actually allowed.
+    do k = ktop + 1, kbot
+      where (k > tend_level) efdifi(:, k) = 0.0_kind_phys
+    end do
+
+    ! Calculate (dp/dz)^2.
+    dpidz_sq = rho*gravit
+    dpidz_sq = dpidz_sq*dpidz_sq
+
+    ! Decompose the diffusion matrix.
+    decomp = fin_vol_lu_decomp(dt, p%section([1, ncol], [ktop, kbot]), &
+                               coef_q_diff=efdifi(:, ktop:kbot + 1)*dpidz_sq(:, ktop:kbot + 1))
+
+  end subroutine gw_efdiffq
 
   ! Calculates tendencies from effective diffusion due to gravity wave
   ! breaking.
